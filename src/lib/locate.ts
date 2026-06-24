@@ -49,6 +49,12 @@ interface CacheEntry {
 const cache = new Map<string, CacheEntry>();
 const TTL_MS = 30_000;
 
+/** Normalize to the bracketed form the Envelope Index stores (`<...@...>`). */
+function normalizeMessageId(rfcMessageId: string): string {
+  const trimmed = rfcMessageId.trim();
+  return /^<.*>$/.test(trimmed) ? trimmed : `<${trimmed.replace(/^<|>$/g, "")}>`;
+}
+
 /**
  * Look up where a message lives via the Envelope Index, so the caller can
  * navigate directly to it instead of scanning every mailbox of every account.
@@ -60,9 +66,7 @@ const TTL_MS = 30_000;
 export async function locateMessage(
   rfcMessageId: string,
 ): Promise<MessageLocation | null> {
-  // Normalize: the index stores the bracketed form (`<...@...>`); accept either.
-  const trimmed = rfcMessageId.trim();
-  const bracketed = /^<.*>$/.test(trimmed) ? trimmed : `<${trimmed.replace(/^<|>$/g, "")}>`;
+  const bracketed = normalizeMessageId(rfcMessageId);
 
   const cached = cache.get(bracketed);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
@@ -90,6 +94,71 @@ export async function locateMessage(
 
   cache.set(bracketed, { value, expiresAt: Date.now() + TTL_MS });
   return value;
+}
+
+/**
+ * Batch version of locateMessage — resolves many RFC message-ids in a
+ * single Envelope Index query instead of one round-trip per id. Returned
+ * map is keyed by the *original* (un-normalized) id strings passed in, so
+ * callers can look up results positionally without re-normalizing.
+ */
+export async function locateMessages(
+  rfcMessageIds: string[],
+): Promise<Map<string, MessageLocation | null>> {
+  const result = new Map<string, MessageLocation | null>();
+  if (rfcMessageIds.length === 0) return result;
+
+  const bracketedById = new Map<string, string>(); // original -> bracketed
+  const uncached: string[] = []; // bracketed ids needing a DB lookup
+
+  for (const original of rfcMessageIds) {
+    const bracketed = normalizeMessageId(original);
+    bracketedById.set(original, bracketed);
+    const cached = cache.get(bracketed);
+    if (cached && cached.expiresAt > Date.now()) {
+      result.set(original, cached.value);
+    } else if (!uncached.includes(bracketed)) {
+      uncached.push(bracketed);
+    }
+  }
+
+  if (uncached.length > 0) {
+    const dbPath = await locateEnvelopeIndex();
+    const inList = uncached
+      .map((id) => `'${id.replace(/'/g, "''")}'`)
+      .join(", ");
+    const sql = `
+      SELECT mgd.message_id_header AS message_id, mb.url AS url
+      FROM messages m
+      JOIN message_global_data mgd ON mgd.ROWID = m.global_message_id
+      JOIN mailboxes mb ON mb.ROWID = m.mailbox
+      WHERE mgd.message_id_header IN (${inList}) AND m.deleted = 0;
+    `;
+    const rows = await querySqlite<{ message_id: string; url: string }>(dbPath, sql);
+
+    const urlByMessageId = new Map<string, string>();
+    for (const row of rows) {
+      if (!urlByMessageId.has(row.message_id)) urlByMessageId.set(row.message_id, row.url);
+    }
+
+    for (const bracketed of uncached) {
+      const url = urlByMessageId.get(bracketed);
+      let value: MessageLocation | null = null;
+      if (url) {
+        const parsed = parseMailboxUrl(url);
+        if (parsed) value = { ...parsed, mailboxUrl: url };
+      }
+      cache.set(bracketed, { value, expiresAt: Date.now() + TTL_MS });
+    }
+
+    for (const [original, bracketed] of bracketedById) {
+      if (!result.has(original)) {
+        result.set(original, cache.get(bracketed)?.value ?? null);
+      }
+    }
+  }
+
+  return result;
 }
 
 /** Test-only — clear the lookup cache between tests. */
