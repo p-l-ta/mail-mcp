@@ -1,11 +1,7 @@
 import { runAppleScript } from "./applescript.js";
 import { locateMessages } from "./locate.js";
 
-// AppleScript control characters (char 31 / char 30) are silently dropped when
-// used as text item delimiters. Use newline for joining input lists (parsed
-// with `paragraphs of` — a native AS construct) and tab as the within-record
-// field separator (a standard AS constant, safe in message IDs and statuses).
-const INPUT_SEP = "\n";
+// Record separator for output records; tab separates id from status within a record.
 const RECORD_SEP = "\n";
 const FIELD_SEP = "\t";
 
@@ -13,7 +9,7 @@ export interface BulkActionOptions {
   /** RFC message-ids (with or without angle brackets) to act on. */
   messageIds: string[];
   /**
-   * AppleScript snippet executed once `foundMsg` is bound (or known missing).
+   * AppleScript snippet executed once `foundMsg` is bound.
    * Must set the variable `itemResult` to a string — do NOT `return` from
    * inside it, since the surrounding loop needs to keep going.
    */
@@ -29,66 +25,43 @@ export interface BulkActionResult {
 }
 
 /**
- * Builds the single AppleScript that resolves and acts on every message in
- * one osascript invocation — targeted lookup (via the Envelope Index) where
- * the location is known, falling back to one brute-force account/mailbox
- * scan (shared across all unresolved ids) otherwise.
+ * Builds the bulk AppleScript body.
+ *
+ * Uses `«class mssg» id rowId of mailbox path of account id uuid` — a direct
+ * O(1) specifier that avoids scanning mailbox message lists. The Envelope
+ * Index ROWID equals Mail.app's internal message id.
+ *
+ * Input variables (bound by the caller via argv):
+ *   idsArg     — newline-joined bare message-ids (no angle brackets)
+ *   acctIdsArg — newline-joined account UUIDs (empty string for unresolved)
+ *   mboxesArg  — newline-joined mailbox paths (e.g. "INBOX", "Folders/Amtrak")
+ *   rowIdsArg  — newline-joined Envelope Index ROWIDs as decimal strings
+ *   + any extraArgs (bound by runAppleScript before this body)
  */
 export function buildBulkScript(action: string): string {
   return `
     set idsList to paragraphs of idsArg
-    set usersList to paragraphs of usersArg
+    set acctIdsList to paragraphs of acctIdsArg
     set mboxesList to paragraphs of mboxesArg
+    set rowIdsList to paragraphs of rowIdsArg
 
-    set neededIds to {}
-    repeat with i from 1 to (count of idsList)
-      if (item i of usersList) is "" then set end of neededIds to (item i of idsList)
-    end repeat
-
-    set foundIds to {}
-    set foundRefs to {}
     set resultsList to {}
 
     tell application "Mail"
-      if (count of neededIds) > 0 then
-        repeat with acct in accounts
-          repeat with mb in mailboxes of acct
-            repeat with m in (messages of mb)
-              set mid to (message id of m)
-              if neededIds contains mid then
-                set end of foundIds to mid
-                set end of foundRefs to m
-              end if
-            end repeat
-          end repeat
-        end repeat
-      end if
-
       repeat with i from 1 to (count of idsList)
         set theId to item i of idsList
-        set theUser to item i of usersList
+        set theAcctId to item i of acctIdsList
         set theMbox to item i of mboxesList
+        set theRowId to (item i of rowIdsList) as integer
         set foundMsg to missing value
 
-        if theUser is not "" then
+        if theAcctId is not "" then
           try
-            set acctMatches to (every account whose user name is theUser)
-            if (count of acctMatches) > 0 then
-              set acct to item 1 of acctMatches
-              set mb to mailbox theMbox of acct
-              set candidates to (messages of mb whose message id is theId)
-              if (count of candidates) > 0 then set foundMsg to item 1 of candidates
-            end if
+            -- Full property chain required: local variable as container breaks «class» specifier.
+            -- {(get ...)} wrapping coerces to list then back to a usable reference.
+            set msgList to {(get «class mssg» id theRowId of mailbox theMbox of account id theAcctId)}
+            set foundMsg to item 1 of msgList
           end try
-        end if
-
-        if foundMsg is missing value then
-          repeat with j from 1 to (count of foundIds)
-            if (item j of foundIds) is theId then
-              set foundMsg to item j of foundRefs
-              exit repeat
-            end if
-          end repeat
         end if
 
         if foundMsg is missing value then
@@ -126,8 +99,8 @@ export function parseBulkResults(raw: string): BulkActionResult[] {
 
 /**
  * Applies an AppleScript action to many messages (by RFC message-id) in a
- * single osascript process — batch-resolving mailbox locations from the
- * Envelope Index up front instead of spawning one process per message.
+ * single osascript process. Resolves mailbox locations from the Envelope Index
+ * up front and uses direct O(1) message specifiers — no mailbox scanning.
  */
 export async function bulkApplyAction(
   opts: BulkActionOptions,
@@ -138,15 +111,17 @@ export async function bulkApplyAction(
   const bareIds = messageIds.map((id) => id.replace(/^<|>$/g, ""));
   const locations = await locateMessages(messageIds);
 
-  const usersList = messageIds.map((id) => locations.get(id)?.userName ?? "");
+  const acctIdsList = messageIds.map((id) => locations.get(id)?.accountUuid ?? "");
   const mboxesList = messageIds.map((id) => locations.get(id)?.mailboxPath ?? "");
+  const rowIdsList = messageIds.map((id) => String(locations.get(id)?.rowId ?? ""));
 
   const runArgs: { script: string; args: Record<string, string>; timeoutMs?: number } = {
     script: buildBulkScript(action),
     args: {
-      idsArg: bareIds.join(INPUT_SEP),
-      usersArg: usersList.join(INPUT_SEP),
-      mboxesArg: mboxesList.join(INPUT_SEP),
+      idsArg: bareIds.join("\n"),
+      acctIdsArg: acctIdsList.join("\n"),
+      mboxesArg: mboxesList.join("\n"),
+      rowIdsArg: rowIdsList.join("\n"),
       ...extraArgs,
     },
   };
@@ -156,4 +131,4 @@ export async function bulkApplyAction(
   return parseBulkResults(raw);
 }
 
-export const __test = { buildBulkScript, parseBulkResults, FIELD_SEP, INPUT_SEP, RECORD_SEP };
+export const __test = { buildBulkScript, parseBulkResults, FIELD_SEP, RECORD_SEP };

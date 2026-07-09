@@ -1,15 +1,28 @@
 import { describe, it, expect } from "vitest";
 import { __test } from "../lib/bulk-action.js";
 
-const { buildBulkScript, parseBulkResults, FIELD_SEP, INPUT_SEP, RECORD_SEP } = __test;
+const { buildBulkScript, parseBulkResults, FIELD_SEP, RECORD_SEP } = __test;
 
 describe("buildBulkScript", () => {
-  it("splits input lists with paragraphs of (newline-based, no text item delimiters)", () => {
+  it("uses direct «class mssg» id specifier (no mailbox scanning)", () => {
+    const script = buildBulkScript("");
+    expect(script).toContain("«class mssg» id theRowId of mailbox theMbox of account id theAcctId");
+    expect(script).not.toContain("paragraphs of usersArg");
+    expect(script).not.toContain("repeat with m in");
+    expect(script).not.toContain("whose message id is");
+  });
+
+  it("parses input lists with paragraphs of (newline-based)", () => {
     const script = buildBulkScript("");
     expect(script).toContain("set idsList to paragraphs of idsArg");
-    expect(script).toContain("set usersList to paragraphs of usersArg");
+    expect(script).toContain("set acctIdsList to paragraphs of acctIdsArg");
     expect(script).toContain("set mboxesList to paragraphs of mboxesArg");
-    expect(script).not.toContain("text item delimiters to FS");
+    expect(script).toContain("set rowIdsList to paragraphs of rowIdsArg");
+  });
+
+  it("converts rowId string to integer before use as specifier", () => {
+    const script = buildBulkScript("");
+    expect(script).toContain("(item i of rowIdsList) as integer");
   });
 
   it("embeds the given action inside the per-message branch", () => {
@@ -31,9 +44,9 @@ describe("buildBulkScript", () => {
     expect(script).toContain("set AppleScript's text item delimiters to linefeed");
   });
 
-  it("only runs the brute-force scan when at least one user is unresolved", () => {
+  it("skips the message lookup when acctId is empty", () => {
     const script = buildBulkScript("");
-    expect(script).toContain("if (count of neededIds) > 0 then");
+    expect(script).toContain('if theAcctId is not "" then');
   });
 });
 
@@ -60,9 +73,5 @@ describe("parseBulkResults", () => {
     expect(parseBulkResults("malformed")).toEqual([
       { messageId: "malformed", status: "unknown" },
     ]);
-  });
-
-  it("INPUT_SEP is newline so IDs joined for argv are newline-separated", () => {
-    expect(INPUT_SEP).toBe("\n");
   });
 });

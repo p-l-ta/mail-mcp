@@ -37,26 +37,27 @@ export async function findMessageAndAct(opts: FindAndActOptions): Promise<string
   const location = await locateMessage(opts.messageId);
 
   if (location) {
+    // Use the Envelope Index ROWID = AppleScript message id for O(1) direct access.
     const targetedScript = `
       tell application "Mail"
-        set acctMatches to (every account whose user name is theUser)
-        if (count of acctMatches) = 0 then return "${NOT_FOUND_MARKER}"
-        set acct to item 1 of acctMatches
+        set rowInt to theRowId as integer
+        set foundMsg to missing value
         try
+          set acct to account id theAcctId
           set mb to mailbox theMbox of acct
-        on error
-          return "${NOT_FOUND_MARKER}"
+          set ref to «class mssg» id rowInt of mb
+          set _ to (read status of ref)
+          set foundMsg to ref
         end try
-        set candidates to (messages of mb whose message id is theMsgId)
-        if (count of candidates) = 0 then return "${NOT_FOUND_MARKER}"
-        set foundMsg to item 1 of candidates
+        if foundMsg is missing value then return "${NOT_FOUND_MARKER}"
         ${opts.action}
       end tell
     `;
     const baseArgs: Record<string, string> = {
       theMsgId: bareId,
-      theUser: location.userName,
+      theAcctId: location.accountUuid,
       theMbox: location.mailboxPath,
+      theRowId: String(location.rowId),
     };
     const targetedRunArgs: { script: string; args: Record<string, string>; timeoutMs?: number } = {
       script: targetedScript,

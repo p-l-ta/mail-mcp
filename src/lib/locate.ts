@@ -3,25 +3,34 @@ import { locateEnvelopeIndex, querySqlite } from "./envelope-index.js";
 /**
  * Where a specific message lives in Mail.app, expressed in terms the
  * AppleScript dictionary can target directly:
- *   - userName    → matches `user name of account`
+ *   - accountUuid → matches `account id` (the UUID Mail.app uses internally,
+ *                   extracted from the mailbox URL hostname, e.g.
+ *                   "4199947E-2EBA-43D6-B36A-D44EBE8D2E73")
  *   - mailboxPath → matches `mailbox <path> of <account>` (slash-pathed
  *                   nested mailboxes work, e.g. "Folders/Amtrak").
+ *   - rowId       → `messages.ROWID` in the Envelope Index, which equals the
+ *                   AppleScript `id` of the message, enabling O(1) direct
+ *                   access via `«class mssg» id rowId of mailbox … of account …`
  */
 export interface MessageLocation {
-  userName: string;
+  accountUuid: string;
   mailboxPath: string;
+  rowId: number;
   /** Raw URL from the Envelope Index, useful for debugging. */
   mailboxUrl: string;
 }
 
 /**
  * Parse a mailbox URL from the Envelope Index into Mail.app navigation params.
- * Supports imap://, imaps://, ews://, pops://, etc. Returns null for forms we
- * can't navigate by `(account whose user name is …)` — e.g. local "On My Mac"
- * mailboxes (`local-mailboxes:`).
+ * Supports imap://, imaps://, ews://, pops://, etc. Returns null for local
+ * "On My Mac" mailboxes (`local-mailboxes:`, `local:`, `file:`).
+ *
+ * Mail.app uses UUID-based URLs on modern macOS (e.g.
+ * `imap://4199947E-2EBA-43D6-B36A-D44EBE8D2E73/INBOX`). The UUID hostname
+ * matches `account id "UUID"` in AppleScript directly.
  */
 export function parseMailboxUrl(url: string): {
-  userName: string;
+  accountUuid: string;
   mailboxPath: string;
 } | null {
   let parsed: URL;
@@ -30,15 +39,16 @@ export function parseMailboxUrl(url: string): {
   } catch {
     return null;
   }
-  // Local mailboxes have no user; we have no reliable way to target them
-  // via the user-name shortcut.
-  if (!parsed.username) return null;
+  const proto = parsed.protocol;
+  if (proto === "local-mailboxes:" || proto === "local:" || proto === "file:") {
+    return null;
+  }
 
-  const userName = decodeURIComponent(parsed.username);
+  const accountUuid = parsed.hostname;
   const mailboxPath = decodeURIComponent(parsed.pathname.replace(/^\/+/, ""));
-  if (!userName || !mailboxPath) return null;
+  if (!accountUuid || !mailboxPath) return null;
 
-  return { userName, mailboxPath };
+  return { accountUuid, mailboxPath };
 }
 
 interface CacheEntry {
@@ -75,20 +85,20 @@ export async function locateMessage(
   // sqlite3 CLI doesn't expose bound params; escape single quotes.
   const escaped = bracketed.replace(/'/g, "''");
   const sql = `
-    SELECT mb.url AS url
+    SELECT m.ROWID AS row_id, mb.url AS url
     FROM messages m
     JOIN message_global_data mgd ON mgd.ROWID = m.global_message_id
     JOIN mailboxes mb ON mb.ROWID = m.mailbox
     WHERE mgd.message_id_header = '${escaped}' AND m.deleted = 0
     LIMIT 1;
   `;
-  const rows = await querySqlite<{ url: string }>(dbPath, sql);
+  const rows = await querySqlite<{ row_id: number; url: string }>(dbPath, sql);
 
   let value: MessageLocation | null = null;
   if (rows[0]) {
     const parsed = parseMailboxUrl(rows[0].url);
     if (parsed) {
-      value = { ...parsed, mailboxUrl: rows[0].url };
+      value = { ...parsed, rowId: rows[0].row_id, mailboxUrl: rows[0].url };
     }
   }
 
@@ -128,25 +138,27 @@ export async function locateMessages(
       .map((id) => `'${id.replace(/'/g, "''")}'`)
       .join(", ");
     const sql = `
-      SELECT mgd.message_id_header AS message_id, mb.url AS url
+      SELECT m.ROWID AS row_id, mgd.message_id_header AS message_id, mb.url AS url
       FROM messages m
       JOIN message_global_data mgd ON mgd.ROWID = m.global_message_id
       JOIN mailboxes mb ON mb.ROWID = m.mailbox
       WHERE mgd.message_id_header IN (${inList}) AND m.deleted = 0;
     `;
-    const rows = await querySqlite<{ message_id: string; url: string }>(dbPath, sql);
+    const rows = await querySqlite<{ row_id: number; message_id: string; url: string }>(dbPath, sql);
 
-    const urlByMessageId = new Map<string, string>();
+    const rowByMessageId = new Map<string, { url: string; rowId: number }>();
     for (const row of rows) {
-      if (!urlByMessageId.has(row.message_id)) urlByMessageId.set(row.message_id, row.url);
+      if (!rowByMessageId.has(row.message_id)) {
+        rowByMessageId.set(row.message_id, { url: row.url, rowId: row.row_id });
+      }
     }
 
     for (const bracketed of uncached) {
-      const url = urlByMessageId.get(bracketed);
+      const entry = rowByMessageId.get(bracketed);
       let value: MessageLocation | null = null;
-      if (url) {
-        const parsed = parseMailboxUrl(url);
-        if (parsed) value = { ...parsed, mailboxUrl: url };
+      if (entry) {
+        const parsed = parseMailboxUrl(entry.url);
+        if (parsed) value = { ...parsed, rowId: entry.rowId, mailboxUrl: entry.url };
       }
       cache.set(bracketed, { value, expiresAt: Date.now() + TTL_MS });
     }
