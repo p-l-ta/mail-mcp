@@ -49,56 +49,59 @@ export function buildBulkScript(action: string): string {
 
     set foundIds to {}
     set foundRefs to {}
-    if (count of neededIds) > 0 then
-      repeat with acct in accounts
-        repeat with mb in mailboxes of acct
-          repeat with m in (messages of mb)
-            set mid to (message id of m)
-            if neededIds contains mid then
-              set end of foundIds to mid
-              set end of foundRefs to m
-            end if
+    set resultsList to {}
+
+    tell application "Mail"
+      if (count of neededIds) > 0 then
+        repeat with acct in accounts
+          repeat with mb in mailboxes of acct
+            repeat with m in (messages of mb)
+              set mid to (message id of m)
+              if neededIds contains mid then
+                set end of foundIds to mid
+                set end of foundRefs to m
+              end if
+            end repeat
           end repeat
         end repeat
+      end if
+
+      repeat with i from 1 to (count of idsList)
+        set theId to item i of idsList
+        set theUser to item i of usersList
+        set theMbox to item i of mboxesList
+        set foundMsg to missing value
+
+        if theUser is not "" then
+          try
+            set acctMatches to (every account whose user name is theUser)
+            if (count of acctMatches) > 0 then
+              set acct to item 1 of acctMatches
+              set mb to mailbox theMbox of acct
+              set candidates to (messages of mb whose message id is theId)
+              if (count of candidates) > 0 then set foundMsg to item 1 of candidates
+            end if
+          end try
+        end if
+
+        if foundMsg is missing value then
+          repeat with j from 1 to (count of foundIds)
+            if (item j of foundIds) is theId then
+              set foundMsg to item j of foundRefs
+              exit repeat
+            end if
+          end repeat
+        end if
+
+        if foundMsg is missing value then
+          set itemResult to "not found"
+        else
+          ${action}
+        end if
+
+        set end of resultsList to (theId & FS & itemResult)
       end repeat
-    end if
-
-    set resultsList to {}
-    repeat with i from 1 to (count of idsList)
-      set theId to item i of idsList
-      set theUser to item i of usersList
-      set theMbox to item i of mboxesList
-      set foundMsg to missing value
-
-      if theUser is not "" then
-        try
-          set acctMatches to (every account whose user name is theUser)
-          if (count of acctMatches) > 0 then
-            set acct to item 1 of acctMatches
-            set mb to mailbox theMbox of acct
-            set candidates to (messages of mb whose message id is theId)
-            if (count of candidates) > 0 then set foundMsg to item 1 of candidates
-          end if
-        end try
-      end if
-
-      if foundMsg is missing value then
-        repeat with j from 1 to (count of foundIds)
-          if (item j of foundIds) is theId then
-            set foundMsg to item j of foundRefs
-            exit repeat
-          end if
-        end repeat
-      end if
-
-      if foundMsg is missing value then
-        set itemResult to "not found"
-      else
-        ${action}
-      end if
-
-      set end of resultsList to (theId & FS & itemResult)
-    end repeat
+    end tell
 
     set AppleScript's text item delimiters to RS
     set outStr to resultsList as string

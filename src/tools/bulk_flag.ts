@@ -1,65 +1,47 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { runAppleScript } from "../lib/applescript.js";
+import { searchMessages } from "../lib/envelope-index.js";
+import { bulkApplyAction } from "../lib/bulk-action.js";
 
 const schema = {
   flagged: z.boolean().describe("Target flagged state to apply to every matching message."),
-  mailbox: z.string().optional().describe("Restrict to this exact mailbox name. At least one of mailbox or from is required."),
-  from: z.string().optional().describe("Substring to match against the sender field. At least one of mailbox or from is required."),
-  account: z.string().optional().describe("Restrict to this account name."),
+  mailbox: z.string().optional().describe("Restrict to this exact mailbox name (matched against mailbox URL). At least one of mailbox or from is required."),
+  from: z.string().optional().describe("Substring to match against the sender address or display name. At least one of mailbox or from is required."),
+  account: z.string().optional().describe("Restrict to this account (substring match against mailbox URL host)."),
+  limit: z.number().int().min(1).max(500).default(100).describe("Maximum number of messages to update in one call."),
 };
-
-// Iterates explicitly rather than using a compound `whose` clause to ensure
-// compatibility across different Mail.app versions.
-const SCRIPT = `
-  tell application "Mail"
-    set wantFlagged to (theFlagged is "true")
-    set changedCount to 0
-    repeat with acct in accounts
-      if theAcct is "" or (name of acct) contains theAcct then
-        repeat with mb in mailboxes of acct
-          if theMailbox is "" or (name of mb) is theMailbox then
-            set msgs to messages of mb
-            repeat with m in msgs
-              if (flagged status of m) is not wantFlagged then
-                if theSender is "" or (sender of m) contains theSender then
-                  set flagged status of m to wantFlagged
-                  set changedCount to changedCount + 1
-                end if
-              end if
-            end repeat
-          end if
-        end repeat
-      end if
-    end repeat
-    return (changedCount as string) & " messages updated"
-  end tell
-`;
 
 export function register(server: McpServer): void {
   server.tool(
     "bulk_flag",
-    "Flag or unflag multiple messages in one call — by mailbox, sender substring, or both. Far faster than calling set_message_flags per message.",
+    "Flag or unflag multiple messages in one call — by mailbox, sender substring, or both. Queries the Envelope Index for matching IDs then updates in a single batched AppleScript call.",
     schema,
     { title: "Bulk Flag", readOnlyHint: false, destructiveHint: false },
-    async ({ flagged, mailbox, from, account }) => {
+    async ({ flagged, mailbox, from, account, limit }) => {
       if (!mailbox && !from) {
         return {
           content: [{ type: "text", text: "At least one of mailbox or from is required." }],
           isError: true,
         };
       }
-      const result = await runAppleScript({
-        script: SCRIPT,
-        args: {
-          theFlagged: flagged ? "true" : "false",
-          theMailbox: mailbox ?? "",
-          theSender: from ?? "",
-          theAcct: account ?? "",
-        },
-        timeoutMs: 120_000,
+      const hits = await searchMessages({
+        ...(from && { from }),
+        ...(mailbox && { account: mailbox }),
+        ...(account && !mailbox && { account }),
+        limit,
       });
-      return { content: [{ type: "text", text: result }] };
+      if (hits.length === 0) {
+        return { content: [{ type: "text", text: "0 messages updated" }] };
+      }
+      const messageIds = hits.map((h) => h.messageId).filter((id): id is string => id != null);
+      const action = `set flagged status of foundMsg to ${flagged}
+        set itemResult to "ok"`;
+      const results = await bulkApplyAction({ messageIds, action, timeoutMs: 120_000 });
+      const ok = results.filter((r) => r.status === "ok").length;
+      const failed = results.filter((r) => r.status !== "ok").length;
+      const label = flagged ? "flagged" : "unflagged";
+      const summary = failed > 0 ? `${ok} ${label}, ${failed} failed` : `${ok} messages ${label}`;
+      return { content: [{ type: "text", text: summary }] };
     },
   );
 }
