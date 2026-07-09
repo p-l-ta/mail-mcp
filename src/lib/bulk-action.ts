@@ -1,10 +1,13 @@
 import { runAppleScript } from "./applescript.js";
 import { locateMessages } from "./locate.js";
 
-/** Separator between fields within one id/user/mailbox list (argv strings). */
-const FIELD_SEP = String.fromCharCode(31);
-/** Separator between "id<FS>result" records in the script's return value. */
-const RECORD_SEP = String.fromCharCode(30);
+// AppleScript control characters (char 31 / char 30) are silently dropped when
+// used as text item delimiters. Use newline for joining input lists (parsed
+// with `paragraphs of` — a native AS construct) and tab as the within-record
+// field separator (a standard AS constant, safe in message IDs and statuses).
+const INPUT_SEP = "\n";
+const RECORD_SEP = "\n";
+const FIELD_SEP = "\t";
 
 export interface BulkActionOptions {
   /** RFC message-ids (with or without angle brackets) to act on. */
@@ -33,14 +36,9 @@ export interface BulkActionResult {
  */
 export function buildBulkScript(action: string): string {
   return `
-    set FS to (character id 31)
-    set RS to (character id 30)
-
-    set AppleScript's text item delimiters to FS
-    set idsList to every text item of idsArg
-    set usersList to every text item of usersArg
-    set mboxesList to every text item of mboxesArg
-    set AppleScript's text item delimiters to ""
+    set idsList to paragraphs of idsArg
+    set usersList to paragraphs of usersArg
+    set mboxesList to paragraphs of mboxesArg
 
     set neededIds to {}
     repeat with i from 1 to (count of idsList)
@@ -99,28 +97,31 @@ export function buildBulkScript(action: string): string {
           ${action}
         end if
 
-        set end of resultsList to (theId & FS & itemResult)
+        set end of resultsList to (theId & tab & itemResult)
       end repeat
     end tell
 
-    set AppleScript's text item delimiters to RS
+    set AppleScript's text item delimiters to linefeed
     set outStr to resultsList as string
     set AppleScript's text item delimiters to ""
     return outStr
   `;
 }
 
-/** Parses the `id<FS>status` records produced by buildBulkScript's output. */
+/** Parses the newline-separated `id<TAB>status` records from buildBulkScript. */
 export function parseBulkResults(raw: string): BulkActionResult[] {
   if (!raw.trim()) return [];
-  return raw.split(RECORD_SEP).map((record) => {
-    const sepIdx = record.indexOf(FIELD_SEP);
-    if (sepIdx === -1) return { messageId: record, status: "unknown" };
-    return {
-      messageId: record.slice(0, sepIdx),
-      status: record.slice(sepIdx + FIELD_SEP.length),
-    };
-  });
+  return raw
+    .split(RECORD_SEP)
+    .filter((line) => line.length > 0)
+    .map((record) => {
+      const sepIdx = record.indexOf(FIELD_SEP);
+      if (sepIdx === -1) return { messageId: record, status: "unknown" };
+      return {
+        messageId: record.slice(0, sepIdx),
+        status: record.slice(sepIdx + FIELD_SEP.length),
+      };
+    });
 }
 
 /**
@@ -143,9 +144,9 @@ export async function bulkApplyAction(
   const runArgs: { script: string; args: Record<string, string>; timeoutMs?: number } = {
     script: buildBulkScript(action),
     args: {
-      idsArg: bareIds.join(FIELD_SEP),
-      usersArg: usersList.join(FIELD_SEP),
-      mboxesArg: mboxesList.join(FIELD_SEP),
+      idsArg: bareIds.join(INPUT_SEP),
+      usersArg: usersList.join(INPUT_SEP),
+      mboxesArg: mboxesList.join(INPUT_SEP),
       ...extraArgs,
     },
   };
@@ -155,4 +156,4 @@ export async function bulkApplyAction(
   return parseBulkResults(raw);
 }
 
-export const __test = { buildBulkScript, parseBulkResults, FIELD_SEP, RECORD_SEP };
+export const __test = { buildBulkScript, parseBulkResults, FIELD_SEP, INPUT_SEP, RECORD_SEP };
