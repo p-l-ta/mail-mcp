@@ -38,16 +38,15 @@ export async function findMessageAndAct(opts: FindAndActOptions): Promise<string
 
   if (location) {
     // Use the Envelope Index ROWID = AppleScript message id for O(1) direct access.
+    // Full property chain required in the «class mssg» specifier — a local variable
+    // as the container causes a compile error when osascript reads from a file.
     const targetedScript = `
       tell application "Mail"
         set rowInt to theRowId as integer
         set foundMsg to missing value
         try
-          set acct to account id theAcctId
-          set mb to mailbox theMbox of acct
-          set ref to «class mssg» id rowInt of mb
-          set _ to (read status of ref)
-          set foundMsg to ref
+          set msgList to {(get «class mssg» id rowInt of mailbox theMbox of account id theAcctId)}
+          set foundMsg to item 1 of msgList
         end try
         if foundMsg is missing value then return "${NOT_FOUND_MARKER}"
         ${opts.action}

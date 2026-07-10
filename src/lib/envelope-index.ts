@@ -143,7 +143,9 @@ export function buildSearchSql(filters: SearchFilters): string {
     }
   }
   if (filters.account) {
-    where.push(`mb.url LIKE '%${sqlEscape(filters.account)}%'`);
+    // Encode spaces so "Other Inbox" matches the URL segment "Other%20Inbox".
+    const encodedAccount = filters.account.replace(/ /g, "%20");
+    where.push(`mb.url LIKE '%${sqlEscape(encodedAccount)}%'`);
   }
 
   const whereClause = where.length ? `WHERE ${where.join(" AND ")}` : "";

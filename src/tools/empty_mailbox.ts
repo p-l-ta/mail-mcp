@@ -1,34 +1,16 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { runAppleScript } from "../lib/applescript.js";
+import { searchMessages } from "../lib/envelope-index.js";
+import { bulkApplyAction } from "../lib/bulk-action.js";
 
 const schema = {
-  mailbox_name: z.string().describe("Exact mailbox name to empty (e.g. 'Junk', 'Deleted Messages'). Use list_accounts_and_mailboxes for exact names."),
+  mailbox_name: z.string().describe("Exact mailbox name to empty (e.g. 'Junk', 'Deleted Messages', 'Other Inbox'). Use list_accounts_and_mailboxes for exact names."),
   account: z.string().optional().describe("Account name to disambiguate when the same mailbox name exists in multiple accounts"),
 };
 
-// delete in Mail.app moves to Deleted Messages; messages already in Deleted
-// Messages are permanently removed, which is intentional when emptying trash.
-const SCRIPT = `
-  tell application "Mail"
-    set targetMb to missing value
-    repeat with acct in accounts
-      if theAcct is "" or (name of acct) contains theAcct then
-        repeat with mb in mailboxes of acct
-          if (name of mb) is theMailbox then
-            set targetMb to mb
-            exit repeat
-          end if
-        end repeat
-        if targetMb is not missing value then exit repeat
-      end if
-    end repeat
-    if targetMb is missing value then return "mailbox not found"
-    set msgCount to (count of messages of targetMb)
-    delete every message of targetMb
-    return (msgCount as string) & " messages deleted"
-  end tell
-`;
+// Uses SQL → bulkApplyAction so each message is deleted via direct O(1) ROWID
+// lookup instead of iterating the full mailbox (which hangs on large mailboxes).
+const DELETE_ACTION = `delete foundMsg\nset itemResult to "ok"`;
 
 export function register(server: McpServer): void {
   server.tool(
@@ -37,15 +19,28 @@ export function register(server: McpServer): void {
     schema,
     { title: "Empty Mailbox", readOnlyHint: false, destructiveHint: true },
     async ({ mailbox_name, account }) => {
-      const result = await runAppleScript({
-        script: SCRIPT,
-        args: {
-          theMailbox: mailbox_name,
-          theAcct: account ?? "",
-        },
+      const allHits = await searchMessages({ account: mailbox_name, limit: 10_000 });
+      const hits = account
+        ? allHits.filter((h) => (h.mailboxUrl ?? "").toLowerCase().includes(account.toLowerCase()))
+        : allHits;
+
+      if (hits.length === 0) {
+        return {
+          content: [{ type: "text", text: "0 messages deleted (mailbox not found or already empty)" }],
+        };
+      }
+
+      const messageIds = hits.map((h) => h.messageId).filter((id): id is string => id != null);
+      const results = await bulkApplyAction({
+        messageIds,
+        action: DELETE_ACTION,
         timeoutMs: 120_000,
       });
-      return { content: [{ type: "text", text: result }] };
+
+      const ok = results.filter((r) => r.status === "ok").length;
+      const failed = results.filter((r) => r.status !== "ok").length;
+      const summary = failed > 0 ? `${ok} deleted, ${failed} failed` : `${ok} messages deleted`;
+      return { content: [{ type: "text", text: summary }] };
     },
   );
 }
