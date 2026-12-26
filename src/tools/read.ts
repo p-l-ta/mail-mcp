@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { flagName } from "../lib/flag-colors.js";
 import { findMessageAndAct, MESSAGE_NOT_FOUND } from "../lib/find-message.js";
 
 const schema = {
@@ -25,7 +26,9 @@ const ACTION = `
   else
     set flaggedFlag to "false"
   end if
-  return msgSubject & (character id 31) & msgSender & (character id 31) & msgDate & (character id 31) & readFlag & (character id 31) & flaggedFlag & (character id 31) & msgBody
+  set flagIdx to "-1"
+  if (flagged status of foundMsg) then set flagIdx to (flag index of foundMsg) as string
+  return msgSubject & (character id 31) & msgSender & (character id 31) & msgDate & (character id 31) & readFlag & (character id 31) & flaggedFlag & (character id 31) & flagIdx & (character id 31) & msgBody
 `;
 
 export function register(server: McpServer): void {
@@ -52,7 +55,9 @@ export function register(server: McpServer): void {
         date: parts[2] ?? "",
         read: parts[3] === "true",
         flagged: parts[4] === "true",
-        body: parts.slice(5).join(FIELD_SEP),
+        flagIndex: Number(parts[5]) >= 0 ? Number(parts[5]) : null,
+        flagColor: flagName(Number(parts[5])),
+        body: parts.slice(6).join(FIELD_SEP),
       };
       return {
         content: [{ type: "text", text: JSON.stringify(result, null, 2) }],

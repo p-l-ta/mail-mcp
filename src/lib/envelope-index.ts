@@ -1,3 +1,4 @@
+import { flagName, type FlagColor } from "./flag-colors.js";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readdir } from "node:fs/promises";
@@ -59,6 +60,8 @@ export interface SearchFilters {
   since?: string;
   /** Restrict to a specific account name (matches mailbox URL host hint). */
   account?: string;
+  /** Only messages flagged with this color index (0 red … 6 gray). */
+  flag_color?: number;
   limit: number;
   /** Include deleted/trashed messages. Default false. */
   include_deleted?: boolean;
@@ -76,6 +79,10 @@ export interface SearchHit {
   snippet: string | null;
   read: boolean;
   flagged: boolean;
+  /** Flag color index (0-6) when flagged, else null. */
+  flagIndex: number | null;
+  /** Flag color name when flagged, else null. */
+  flagColor: FlagColor | null;
   deleted: boolean;
   size: number;
   mailboxUrl: string;
@@ -95,6 +102,7 @@ interface RawRow {
   summary_text: string | null;
   read: number;
   flagged: number;
+  flag_color?: number | null;
   deleted: number;
   size: number;
   mailbox_url: string;
@@ -142,6 +150,9 @@ export function buildSearchSql(filters: SearchFilters): string {
       where.push(`m.date_received >= ${since}`);
     }
   }
+  if (filters.flag_color !== undefined) {
+    where.push(`(m.flagged = 1 AND m.flag_color = ${Math.floor(filters.flag_color)})`);
+  }
   if (filters.account) {
     // Encode spaces so "Other Inbox" matches the URL segment "Other%20Inbox".
     const encodedAccount = filters.account.replace(/ /g, "%20");
@@ -164,6 +175,7 @@ export function buildSearchSql(filters: SearchFilters): string {
       sm.summary                               AS summary_text,
       m.read                                   AS read,
       m.flagged                                AS flagged,
+      m.flag_color                             AS flag_color,
       m.deleted                                AS deleted,
       m.size                                   AS size,
       mb.url                                   AS mailbox_url
@@ -195,6 +207,8 @@ export function rowToHit(r: RawRow): SearchHit {
       : null,
     read: r.read !== 0,
     flagged: r.flagged !== 0,
+    flagIndex: r.flagged !== 0 ? (r.flag_color ?? null) : null,
+    flagColor: r.flagged !== 0 ? flagName(r.flag_color) : null,
     deleted: r.deleted !== 0,
     size: r.size,
     mailboxUrl: r.mailbox_url,
