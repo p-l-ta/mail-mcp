@@ -1,5 +1,6 @@
-// Mail.app flag colors. The Envelope Index `messages.flag_color` column equals
-// the AppleScript `flag index` of a message (verified against live data).
+// Mail.app flag colors. The color index (AppleScript `flag index`) is stored in
+// bits 39-41 of `messages.flags` in the Envelope Index. The separate
+// `flag_color` column lags behind Mail's writes and must not be used.
 export const FLAG_COLORS = ["red", "orange", "yellow", "green", "blue", "purple", "gray"] as const;
 export type FlagColor = (typeof FLAG_COLORS)[number];
 

@@ -151,7 +151,7 @@ export function buildSearchSql(filters: SearchFilters): string {
     }
   }
   if (filters.flag_color !== undefined) {
-    where.push(`(m.flagged = 1 AND m.flag_color = ${Math.floor(filters.flag_color)})`);
+    where.push(`(m.flagged = 1 AND ((m.flags >> 39) & 7) = ${Math.floor(filters.flag_color)})`);
   }
   if (filters.account) {
     // Encode spaces so "Other Inbox" matches the URL segment "Other%20Inbox".
@@ -175,7 +175,7 @@ export function buildSearchSql(filters: SearchFilters): string {
       sm.summary                               AS summary_text,
       m.read                                   AS read,
       m.flagged                                AS flagged,
-      m.flag_color                             AS flag_color,
+      ((m.flags >> 39) & 7)                    AS flag_color,
       m.deleted                                AS deleted,
       m.size                                   AS size,
       mb.url                                   AS mailbox_url

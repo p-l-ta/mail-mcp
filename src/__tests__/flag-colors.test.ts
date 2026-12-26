@@ -22,8 +22,8 @@ describe("flag colors", () => {
   });
   it("search SQL filters and selects flag_color", () => {
     const sql = buildSearchSql({ limit: 5, flag_color: 1 });
-    expect(sql).toContain("m.flag_color = 1");
-    expect(sql).toContain("m.flag_color                             AS flag_color");
+    expect(sql).toContain("((m.flags >> 39) & 7) = 1");
+    expect(sql).toContain("((m.flags >> 39) & 7)");
   });
   it("set_message_flags emits flag index", () => {
     expect(flags.buildAction({ flagIndex: 3 })).toContain("set flag index of foundMsg to 3");
